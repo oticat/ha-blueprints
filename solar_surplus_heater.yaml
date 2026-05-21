@@ -254,7 +254,7 @@ variables:
   should_be_off: "{{ (not solar_window_ok) or hp_off_cascade or (grid_forces_off and not lp_is_on) }}"
 
 # trigger_variables are evaluated before triggers fire, making !input values
-# safely available to triggers — returns false when input is not set.
+# safely available to template triggers — returns false when input is not set.
 trigger_variables:
   _tv_hp:               !input higher_priority_switch
   _tv_lp:               !input lower_priority_switch
@@ -264,20 +264,22 @@ trigger_variables:
   _tv_max_watts:        !input device_max_watts
   _tv_zero_feedin:      !input zero_feed_in
   _tv_effective_margin: "{{ [(_tv_margin | float), ((_tv_max_grid | float) - 25)] | min }}"
-  _tv_threshold_on:     "{{ (_tv_max_grid | float) - (_tv_effective_margin | float) }}"
-  _tv_threshold_off:    "{{ (_tv_max_grid | float) + (_tv_effective_margin | float) }}"
 
 trigger:
   # Grid drops below turn-on threshold → surplus has appeared
-  - platform: numeric_state
-    entity_id: !input grid_sensor
-    below: "{{ _tv_threshold_on }}"
+  - platform: template
+    value_template: >-
+      {% set gp = states(_tv_grid) | float(0) %}
+      {% set base = (_tv_max_grid | float) - (_tv_effective_margin | float) %}
+      {% set effective = base - (_tv_max_watts | float) if (not _tv_zero_feedin or gp > 0) else base %}
+      {{ gp < effective }}
     id: grid_surplus
 
   # Grid rises above turn-off threshold → consumption too high
-  - platform: numeric_state
-    entity_id: !input grid_sensor
-    above: "{{ _tv_threshold_off }}"
+  - platform: template
+    value_template: >-
+      {% set gp = states(_tv_grid) | float(0) %}
+      {{ gp > ((_tv_max_grid | float) + (_tv_effective_margin | float)) }}
     id: grid_import
 
   # Sun enters operating elevation (potential turn-on)
