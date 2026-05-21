@@ -88,16 +88,6 @@ blueprint:
               filter:
                 - unit_of_measurement: W
 
-        grid_sensor_attribute:
-          name: Grid sensor attribute (optional)
-          description: >-
-            If the grid power value lives in a sensor attribute rather than
-            the state, enter the attribute name here. Leave empty to use the
-            sensor state directly.
-          default: ""
-          selector:
-            text:
-
         zero_feed_in:
           name: Zero feed-in mode
           description: >-
@@ -188,7 +178,6 @@ variables:
   _switch:       !input device_switch
   _hp_switch:    !input higher_priority_switch
   _grid_id:      !input grid_sensor
-  _grid_attr:    !input grid_sensor_attribute
   _max_grid:     !input max_grid_consumption
   _margin:       !input anti_flapping_margin
   _min_elev:     !input min_elevation
@@ -203,12 +192,7 @@ variables:
   grid_data_valid: >-
     {{ states(_grid_id) not in ['unknown', 'unavailable'] }}
 
-  grid_power: >-
-    {% if _grid_attr %}
-      {{ state_attr(_grid_id, _grid_attr) | float(0) }}
-    {% else %}
-      {{ states(_grid_id) | float(0) }}
-    {% endif %}
+  grid_power: "{{ states(_grid_id) | float(0) }}"
 
   # Sun position
   sun_elevation: "{{ state_attr('sun.sun', 'elevation') | float(-90) }}"
@@ -270,12 +254,11 @@ variables:
   should_be_off: "{{ (not solar_window_ok) or hp_off_cascade or (grid_forces_off and not lp_is_on) }}"
 
 # trigger_variables are evaluated before triggers fire, making !input values
-# safely available to template triggers — returns false when input is not set.
+# safely available to triggers — returns false when input is not set.
 trigger_variables:
   _tv_hp:               !input higher_priority_switch
   _tv_lp:               !input lower_priority_switch
   _tv_grid:             !input grid_sensor
-  _tv_grid_attr:        !input grid_sensor_attribute
   _tv_max_grid:         !input max_grid_consumption
   _tv_margin:           !input anti_flapping_margin
   _tv_max_watts:        !input device_max_watts
