@@ -374,18 +374,7 @@ trigger:
 action:
   - choose:
 
-      # ── 1. SAFETY: device just came back from unavailable ──────────────
-      # Always turn off regardless of conditions — don't leave the device
-      # in an unknown state after a power cut or HA restart.
-      - conditions:
-          - condition: template
-            value_template: "{{ trigger.id == 'device_recovered' }}"
-        sequence:
-          - service: switch.turn_off
-            target:
-              entity_id: !input device_switch
-
-      # ── 2. TURN ON ────────────────────────────────────────────────────
+      # ── 1. TURN ON ────────────────────────────────────────────────────
       # Fires on grid improvement, sun entering range, hp cascade, or periodic.
       # All three conditions must hold: solar window OK, grid below threshold,
       # higher-priority device has been running long enough (or doesn't exist).
@@ -402,31 +391,21 @@ action:
           - service: switch.turn_on
             target:
               entity_id: !input device_switch
-          - delay:
-              seconds: 5
-          - service: switch.turn_on
-            target:
-              entity_id: !input device_switch
 
-      # ── 3. TURN OFF ───────────────────────────────────────────────────
-      # Fires on grid deterioration, sun leaving range, hp cascade, or periodic.
-      # Any single bad condition is enough to turn off.
+      # ── 2. TURN OFF ───────────────────────────────────────────────────
+      # Fires on grid deterioration, sun leaving range, hp cascade, periodic,
+      # or device_recovered (always turns off after unavailable — skip should_be_off).
       - conditions:
           - condition: template
             value_template: >-
               {{ trigger.id in
                    ['grid_import', 'sun_down', 'az_exits_west',
-                    'hp_off', 'lp_off', 'periodic'] }}
+                    'hp_off', 'lp_off', 'periodic', 'device_recovered'] }}
           - condition: template
             value_template: "{{ states(_switch) not in ['off', 'unavailable'] }}"
           - condition: template
-            value_template: "{{ should_be_off }}"
+            value_template: "{{ should_be_off or trigger.id == 'device_recovered' }}"
         sequence:
-          - service: switch.turn_off
-            target:
-              entity_id: !input device_switch
-          - delay:
-              seconds: 5
           - service: switch.turn_off
             target:
               entity_id: !input device_switch
