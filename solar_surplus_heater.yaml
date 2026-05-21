@@ -80,8 +80,13 @@ blueprint:
         grid_sensor:
           name: Grid power sensor
           description: >-
-            Sensor measuring grid import (+) / export (−) in watts. Must be
-            sign-capable when feed-in is enabled on the inverter.
+            Sensor for grid power in watts. Two modes:
+            (a) Signed sensor — positive = importing, negative = exporting.
+            Use this when your meter or integration exposes a single signed
+            value (most inverters and smart meters do).
+            (b) Absolute power sensor — always positive; also provide the
+            flow direction sensor below so the blueprint can reconstruct
+            the sign internally.
           selector:
             entity:
               domain: sensor
@@ -202,6 +207,8 @@ variables:
   _switch:       !input device_switch
   _hp_switch:    !input higher_priority_switch
   _grid_id:      !input grid_sensor
+  _flow_id:      !input grid_flow_sensor
+  _consuming:    !input grid_consuming_state
   _max_grid:     !input max_grid_consumption
   _margin:       !input anti_flapping_margin
   _min_elev:     !input min_elevation
@@ -212,11 +219,24 @@ variables:
   _lp_switch:    !input lower_priority_switch
   _effective_margin: "{{ [(_margin | float), ((_max_grid | float) - 25)] | min }}"
 
-  # Grid sensor health and current value
+  # Grid sensor health — both sensors must be valid when flow sensor is configured
   grid_data_valid: >-
-    {{ states(_grid_id) not in ['unknown', 'unavailable'] }}
+    {% if _flow_id is not none %}
+      {{ states(_grid_id) not in ['unknown', 'unavailable']
+         and states(_flow_id) not in ['unknown', 'unavailable'] }}
+    {% else %}
+      {{ states(_grid_id) not in ['unknown', 'unavailable'] }}
+    {% endif %}
 
-  grid_power: "{{ states(_grid_id) | float(0) }}"
+  # Signed grid power: reconstructed from absolute + flow direction when flow
+  # sensor is provided, read directly when grid sensor is already signed.
+  grid_power: >-
+    {% set p = states(_grid_id) | float(0) %}
+    {% if _flow_id is not none %}
+      {{ p if states(_flow_id) == _consuming else -p }}
+    {% else %}
+      {{ p }}
+    {% endif %}
 
   # Sun position
   sun_elevation: "{{ state_attr('sun.sun', 'elevation') | float(-90) }}"
@@ -295,7 +315,8 @@ trigger:
   # Grid drops below turn-on threshold → surplus has appeared
   - platform: template
     value_template: >-
-      {% set gp = states(_tv_grid) | float(0) %}
+      {% set p = states(_tv_grid) | float(0) %}
+      {% set gp = p if (_tv_flow is none or states(_tv_flow) == _tv_consuming) else -p %}
       {% set base = (_tv_max_grid | float) - (_tv_effective_margin | float) %}
       {% set effective = base - (_tv_max_watts | float) if (not _tv_zero_feedin or gp > 0) else base %}
       {{ gp < effective }}
@@ -304,7 +325,8 @@ trigger:
   # Grid rises above turn-off threshold → consumption too high
   - platform: template
     value_template: >-
-      {% set gp = states(_tv_grid) | float(0) %}
+      {% set p = states(_tv_grid) | float(0) %}
+      {% set gp = p if (_tv_flow is none or states(_tv_flow) == _tv_consuming) else -p %}
       {{ gp > ((_tv_max_grid | float) + (_tv_effective_margin | float)) }}
     id: grid_import
 
