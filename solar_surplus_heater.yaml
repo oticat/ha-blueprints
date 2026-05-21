@@ -88,6 +88,30 @@ blueprint:
               filter:
                 - unit_of_measurement: W
 
+        grid_flow_sensor:
+          name: Grid flow direction sensor (optional)
+          description: >-
+            An entity whose state changes when the grid switches between
+            importing and exporting. When provided, this is used for triggering
+            instead of a template — more reliable for meters that expose
+            direction as a separate entity (e.g. a bidirectional meter with a
+            dedicated flow entity). Leave empty if your grid sensor already
+            provides a signed value from a direct integration.
+          default:
+          selector:
+            entity:
+
+        grid_consuming_state:
+          name: Importing state value
+          description: >-
+            State value of the flow direction sensor that means the grid is
+            currently importing (consuming from the grid). Common values:
+            consuming, import, positive. Only used when a flow direction sensor
+            is configured above.
+          default: "consuming"
+          selector:
+            text:
+
         zero_feed_in:
           name: Zero feed-in mode
           description: >-
@@ -263,6 +287,8 @@ trigger_variables:
   _tv_margin:           !input anti_flapping_margin
   _tv_max_watts:        !input device_max_watts
   _tv_zero_feedin:      !input zero_feed_in
+  _tv_flow:             !input grid_flow_sensor
+  _tv_consuming:        !input grid_consuming_state
   _tv_effective_margin: "{{ [(_tv_margin | float), ((_tv_max_grid | float) - 25)] | min }}"
 
 trigger:
@@ -281,6 +307,17 @@ trigger:
       {% set gp = states(_tv_grid) | float(0) %}
       {{ gp > ((_tv_max_grid | float) + (_tv_effective_margin | float)) }}
     id: grid_import
+
+  # Flow sensor switches to importing — reliable alternative to grid_surplus/grid_import
+  # when the meter exposes direction as a separate entity. Returns false (never fires)
+  # when grid_flow_sensor is not configured.
+  - platform: template
+    value_template: "{{ _tv_flow is not none and states(_tv_flow) != _tv_consuming }}"
+    id: grid_surplus_flow
+
+  - platform: template
+    value_template: "{{ _tv_flow is not none and states(_tv_flow) == _tv_consuming }}"
+    id: grid_import_flow
 
   # Sun enters operating elevation (potential turn-on)
   - platform: numeric_state
@@ -361,7 +398,8 @@ action:
           - condition: template
             value_template: >-
               {{ trigger.id in
-                   ['grid_surplus', 'sun_up', 'az_enters_east', 'hp_on', 'periodic'] }}
+                   ['grid_surplus', 'grid_surplus_flow',
+                    'sun_up', 'az_enters_east', 'hp_on', 'periodic'] }}
           - condition: template
             value_template: "{{ states(_switch) not in ['on', 'unavailable'] }}"
           - condition: template
@@ -378,7 +416,7 @@ action:
           - condition: template
             value_template: >-
               {{ trigger.id in
-                   ['grid_import', 'sun_down', 'az_exits_west',
+                   ['grid_import', 'grid_import_flow', 'sun_down', 'az_exits_west',
                     'hp_off', 'lp_off', 'periodic', 'device_recovered'] }}
           - condition: template
             value_template: "{{ states(_switch) not in ['off', 'unavailable'] }}"
