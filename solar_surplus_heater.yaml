@@ -221,12 +221,8 @@ variables:
 
   # Grid sensor health — both sensors must be valid when flow sensor is configured
   grid_data_valid: >-
-    {% if _flow_id is not none %}
-      {{ states(_grid_id) not in ['unknown', 'unavailable']
-         and states(_flow_id) not in ['unknown', 'unavailable'] }}
-    {% else %}
-      {{ states(_grid_id) not in ['unknown', 'unavailable'] }}
-    {% endif %}
+    {{ states(_grid_id) not in ['unknown', 'unavailable']
+       and (_flow_id is none or states(_flow_id) not in ['unknown', 'unavailable']) }}
 
   # Signed grid power: reconstructed from absolute + flow direction when flow
   # sensor is provided, read directly when grid sensor is already signed.
@@ -266,32 +262,21 @@ variables:
 
   # Lower-priority device is currently on — defer grid-overload turn-off to it.
   # It will react to grid_import first; lp_off fires here 40 s after it turns off.
-  lp_is_on: >-
-    {% if _lp_switch is not none %}
-      {{ states(_lp_switch) == 'on' }}
-    {% else %}
-      false
-    {% endif %}
+  lp_is_on: "{{ _lp_switch is not none and states(_lp_switch) == 'on' }}"
 
   # Higher-priority device has been ON long enough to unlock this device.
   # Always true when no higher-priority device is configured.
   hp_on_stable: >-
-    {% if _hp_switch is not none %}
-      {{ states(_hp_switch) == 'on'
-         and (now() - states[_hp_switch].last_changed).total_seconds() > 40 }}
-    {% else %}
-      true
-    {% endif %}
+    {{ _hp_switch is none
+       or (states(_hp_switch) == 'on'
+           and (now() - states[_hp_switch].last_changed).total_seconds() > 40) }}
 
   # Higher-priority device has been OFF long enough to cascade turn-off.
   # Never true when no higher-priority device is configured.
   hp_off_cascade: >-
-    {% if _hp_switch is not none %}
-      {{ states(_hp_switch) == 'off'
-         and (now() - states[_hp_switch].last_changed).total_seconds() > 40 }}
-    {% else %}
-      false
-    {% endif %}
+    {{ _hp_switch is not none
+       and states(_hp_switch) == 'off'
+       and (now() - states[_hp_switch].last_changed).total_seconds() > 40 }}
 
   # Final verdicts
   should_be_on:  "{{ solar_window_ok and grid_allows_on and hp_on_stable }}"
@@ -427,8 +412,8 @@ action:
           - condition: template
             value_template: "{{ should_be_on }}"
         sequence:
-          - service: switch.turn_on
-            target:
+          - service: homeassistant.turn_on
+            data:
               entity_id: !input device_switch
 
       # ── 2. TURN OFF ───────────────────────────────────────────────────
@@ -445,6 +430,6 @@ action:
           - condition: template
             value_template: "{{ should_be_off or trigger.id == 'device_recovered' }}"
         sequence:
-          - service: switch.turn_off
-            target:
+          - service: homeassistant.turn_off
+            data:
               entity_id: !input device_switch
