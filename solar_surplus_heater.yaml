@@ -26,11 +26,31 @@ blueprint:
             text:
 
         device_switch:
-          name: Device switch
-          description: Switch entity that turns the appliance on or off
+          name: Device switch or climate entity
+          description: >-
+            Switch or climate entity to control. For switches the device turns
+            on/off directly. For climate entities (air conditioners) turning on
+            activates the HVAC mode selected below.
           selector:
             entity:
-              domain: switch
+              filter:
+                - domain: switch
+                - domain: climate
+
+        device_hvac_mode:
+          name: AC mode (climate entities only)
+          description: >-
+            HVAC mode to activate when turning on a climate entity. Ignored
+            for switch entities. Common values: cool, heat, fan_only, dry.
+          default: cool
+          selector:
+            select:
+              options:
+                - cool
+                - heat
+                - fan_only
+                - dry
+                - auto
 
         device_max_watts:
           name: Device rated power (W)
@@ -50,28 +70,34 @@ blueprint:
               unit_of_measurement: W
 
         higher_priority_switch:
-          name: Higher-priority device switch (optional)
+          name: Higher-priority device (optional)
           description: >-
-            Switch of the device that must run before this one. Leave empty
-            if this is the highest-priority device. This device turns on only
-            after the higher-priority one has been on ≥ 40 s, and turns off
-            when the higher-priority one has been off ≥ 40 s.
+            Switch or climate entity of the device that must run before this
+            one. Leave empty if this is the highest-priority device. This
+            device turns on only after the higher-priority one has been on
+            ≥ 40 s, and turns off when the higher-priority one has been off
+            ≥ 40 s.
           default:
           selector:
             entity:
-              domain: switch
+              filter:
+                - domain: switch
+                - domain: climate
 
         lower_priority_switch:
-          name: Lower-priority device switch (optional)
+          name: Lower-priority device (optional)
           description: >-
-            Switch of the device that runs after this one. Leave empty if
-            this is the lowest-priority device. While that device is on, this
-            device defers grid-overload turn-off — the lower-priority device
-            will react first, and this device re-evaluates 40 s after it turns off.
+            Switch or climate entity of the device that runs after this one.
+            Leave empty if this is the lowest-priority device. While that
+            device is on, this device defers grid-overload turn-off — the
+            lower-priority device will react first, and this device
+            re-evaluates 40 s after it turns off.
           default:
           selector:
             entity:
-              domain: switch
+              filter:
+                - domain: switch
+                - domain: climate
 
     grid_section:
       name: Grid & Activation
@@ -205,6 +231,7 @@ max_exceeded: silent
 
 variables:
   _switch:       !input device_switch
+  _hvac_mode:    !input device_hvac_mode
   _hp_switch:    !input higher_priority_switch
   _grid_id:      !input grid_sensor
   _flow_id:      !input grid_flow_sensor
@@ -218,6 +245,15 @@ variables:
   _max_watts:    !input device_max_watts
   _lp_switch:    !input lower_priority_switch
   _effective_margin: "{{ [(_margin | float), ((_max_grid | float) - 25)] | min }}"
+
+  # True when the controlled entity is currently active.
+  # Switches use the 'on' state; climate entities are active in any mode except 'off'.
+  device_is_on: >-
+    {% if _switch.startswith('climate.') %}
+      {{ states(_switch) not in ['off', 'unavailable', 'unknown'] }}
+    {% else %}
+      {{ states(_switch) == 'on' }}
+    {% endif %}
 
   # Grid sensor health — both sensors must be valid when flow sensor is configured
   grid_data_valid: >-
@@ -262,20 +298,22 @@ variables:
 
   # Lower-priority device is currently on — defer grid-overload turn-off to it.
   # It will react to grid_import first; lp_off fires here 40 s after it turns off.
-  lp_is_on: "{{ _lp_switch is not none and states(_lp_switch) == 'on' }}"
+  # Works for both switch ('on') and climate (any mode except 'off').
+  lp_is_on: "{{ _lp_switch is not none and states(_lp_switch) not in ['off', 'unavailable', 'unknown'] }}"
 
   # Higher-priority device has been ON long enough to unlock this device.
   # Always true when no higher-priority device is configured.
+  # Works for both switch ('on') and climate (any active HVAC mode).
   hp_on_stable: >-
     {{ _hp_switch is none
-       or (states(_hp_switch) == 'on'
+       or (states(_hp_switch) not in ['off', 'unavailable', 'unknown']
            and (now() - states[_hp_switch].last_changed).total_seconds() > 40) }}
 
   # Higher-priority device has been OFF long enough to cascade turn-off.
   # Never true when no higher-priority device is configured.
   hp_off_cascade: >-
     {{ _hp_switch is not none
-       and states(_hp_switch) == 'off'
+       and states(_hp_switch) in ['off', 'unavailable', 'unknown']
        and (now() - states[_hp_switch].last_changed).total_seconds() > 40 }}
 
   # Final verdicts
@@ -356,9 +394,10 @@ trigger:
 
   # Higher-priority device has been ON for 40 s → cascade turn-on signal
   # Template returns false (never fires) when higher_priority_switch is not set.
+  # 'not in off/unavailable/unknown' covers both switch ('on') and climate (any active mode).
   - platform: template
     value_template: >-
-      {{ _tv_hp is not none and states(_tv_hp) == 'on' }}
+      {{ _tv_hp is not none and states(_tv_hp) not in ['off', 'unavailable', 'unknown'] }}
     for:
       seconds: 40
     id: hp_on
@@ -366,7 +405,7 @@ trigger:
   # Higher-priority device has been OFF for 40 s → cascade turn-off signal
   - platform: template
     value_template: >-
-      {{ _tv_hp is not none and states(_tv_hp) == 'off' }}
+      {{ _tv_hp is not none and states(_tv_hp) in ['off', 'unavailable', 'unknown'] }}
     for:
       seconds: 40
     id: hp_off
@@ -375,7 +414,7 @@ trigger:
   # Template returns false (never fires) when lower_priority_switch is not set.
   - platform: template
     value_template: >-
-      {{ _tv_lp is not none and states(_tv_lp) == 'off' }}
+      {{ _tv_lp is not none and states(_tv_lp) in ['off', 'unavailable', 'unknown'] }}
     for:
       seconds: 40
     id: lp_off
@@ -408,17 +447,29 @@ action:
                    ['grid_surplus', 'grid_surplus_flow',
                     'sun_up', 'az_enters_east', 'hp_on', 'periodic'] }}
           - condition: template
-            value_template: "{{ states(_switch) not in ['on', 'unavailable'] }}"
+            value_template: "{{ not device_is_on }}"
           - condition: template
             value_template: "{{ should_be_on }}"
         sequence:
-          - service: homeassistant.turn_on
-            data:
-              entity_id: !input device_switch
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ _switch.startswith('climate.') }}"
+                sequence:
+                  - service: climate.set_hvac_mode
+                    target:
+                      entity_id: "{{ _switch }}"
+                    data:
+                      hvac_mode: "{{ _hvac_mode }}"
+            default:
+              - service: homeassistant.turn_on
+                data:
+                  entity_id: "{{ _switch }}"
 
       # ── 2. TURN OFF ───────────────────────────────────────────────────
       # Fires on grid deterioration, sun leaving range, hp cascade, periodic,
       # or device_recovered (always turns off after unavailable — skip should_be_off).
+      # homeassistant.turn_off works for both switches and climate entities.
       - conditions:
           - condition: template
             value_template: >-
@@ -426,10 +477,10 @@ action:
                    ['grid_import', 'grid_import_flow', 'sun_down', 'az_exits_west',
                     'hp_off', 'lp_off', 'periodic', 'device_recovered'] }}
           - condition: template
-            value_template: "{{ states(_switch) not in ['off', 'unavailable'] }}"
+            value_template: "{{ device_is_on }}"
           - condition: template
             value_template: "{{ should_be_off or trigger.id == 'device_recovered' }}"
         sequence:
           - service: homeassistant.turn_off
             data:
-              entity_id: !input device_switch
+              entity_id: "{{ _switch }}"
